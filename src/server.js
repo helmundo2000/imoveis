@@ -239,6 +239,19 @@ app.get('/dashboard', (_req, res) => {
   res.sendFile(path.join(config.publicDir, 'dashboard.html'));
 });
 
+app.get(['/fullscreen', '/gallery'], (_req, res) => {
+  res.sendFile(path.join(config.publicDir, 'fullscreen.html'));
+});
+
+app.get('/', (req, res, next) => {
+  const layout = String(req.query.layout || '').toLowerCase();
+  if (layout === 'fullscreen' || layout === 'gallery') {
+    res.sendFile(path.join(config.publicDir, 'fullscreen.html'));
+    return;
+  }
+  next();
+});
+
 app.use(express.static(config.publicDir));
 
 async function ensureInitialData() {

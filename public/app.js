@@ -7,7 +7,9 @@
   var titleEl = document.getElementById('prop-title');
   var locationEl = document.getElementById('prop-location');
   var specsEl = document.getElementById('prop-specs');
+  var specsMinimalEl = document.getElementById('prop-specs-minimal');
   var descEl = document.getElementById('prop-description');
+  var photoDotsEl = document.getElementById('photo-dots');
   var qrEl = document.getElementById('prop-qr');
   var emptyEl = document.getElementById('empty-state');
   var transitionOverlayEl = document.getElementById('transition-overlay');
@@ -78,12 +80,14 @@
   var parsedPropMs = parseInt(query.propertyMs || '', 10);
   var parsedPhotoMs = parseInt(query.photoMs || '', 10);
   var parsedRotate = parseInt(query.rotate || '0', 10);
+  var parsedOffset = parseInt(query.offset || query.start || '0', 10);
 
   var overrides = {
     propertyMs: !isNaN(parsedPropMs) && parsedPropMs >= 3000 ? parsedPropMs : null,
     photoMs: !isNaN(parsedPhotoMs) && parsedPhotoMs >= 1500 ? parsedPhotoMs : null,
     filter: (query.filter || '').replace(/^\s+|\s+$/g, '').toLowerCase(),
     rotate: parsedRotate === 90 || parsedRotate === 180 || parsedRotate === 270 ? parsedRotate : 0,
+    offset: !isNaN(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0,
   };
 
   var state = {
@@ -196,6 +200,51 @@
     return html;
   }
 
+  function buildMinimalSpecsHtml(specs) {
+    if (!specs) return '';
+    var parts = [];
+    if (specs.area) {
+      parts.push(specs.area);
+    }
+    if (specs.bedrooms) {
+      parts.push(
+        String(specs.bedrooms) + (Number(specs.bedrooms) === 1 ? ' Quarto' : ' Quartos')
+      );
+    }
+    if (specs.bathrooms) {
+      parts.push(String(specs.bathrooms) + ' WC');
+    }
+    if (specs.garage) {
+      parts.push(
+        String(specs.garage) + (Number(specs.garage) === 1 ? ' Garagem' : ' Garagens')
+      );
+    }
+    if (parts.length === 0) return '';
+
+    var html = '';
+    for (var i = 0; i < parts.length; i += 1) {
+      if (i > 0) {
+        html += '<span class="fs-spec-dot" aria-hidden="true"></span>';
+      }
+      html += '<span class="fs-spec-chip">' + escapeHtml(parts[i]) + '</span>';
+    }
+    return html;
+  }
+
+  function renderPhotoDots(total, activeIdx) {
+    if (!photoDotsEl) return;
+    if (!total || total <= 1) {
+      photoDotsEl.innerHTML = '';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < total; i += 1) {
+      html +=
+        '<span class="fs-photo-dot' + (i === activeIdx ? ' is-active' : '') + '"></span>';
+    }
+    photoDotsEl.innerHTML = html;
+  }
+
   function showPhoto(url, immediate) {
     var incoming = state.activeLayer === 'a' ? layerB : layerA;
     var outgoing = state.activeLayer === 'a' ? layerA : layerB;
@@ -240,6 +289,7 @@
       state.photoIndex = nextIdx;
       preloadImage(images[state.photoIndex]).then(function () {
         showPhoto(images[state.photoIndex], false);
+        renderPhotoDots(images.length, state.photoIndex);
         scheduleNextPhoto();
       });
     }, state.config.photoDurationMs);
@@ -275,9 +325,20 @@
 
     titleEl.textContent = prop.title || '';
     locationEl.textContent = prop.location || '';
-    specsEl.innerHTML = buildSpecsHtml(prop.specs);
-    descEl.textContent = prop.description || '';
-    qrEl.innerHTML = prop.qrSvg || '';
+    if (specsEl) {
+      specsEl.innerHTML = buildSpecsHtml(prop.specs);
+    }
+    if (specsMinimalEl) {
+      specsMinimalEl.innerHTML = buildMinimalSpecsHtml(prop.specs);
+    }
+    if (descEl) {
+      descEl.textContent = prop.description || '';
+    }
+    if (qrEl) {
+      qrEl.innerHTML = prop.qrSvg || '';
+    }
+    var imgs = prop.images || [];
+    renderPhotoDots(imgs.length, 0);
   }
 
   function waitMs(ms) {
@@ -487,7 +548,8 @@
         if (state.properties.length === 0) {
           state.version = nextVersion;
           state.properties = list;
-          return transitionToProperty(0, true);
+          var initialIdx = overrides.offset % list.length;
+          return transitionToProperty(initialIdx, true);
         }
 
         if (nextVersion && nextVersion !== state.version) {
