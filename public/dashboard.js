@@ -1,5 +1,7 @@
 const syncBtn = document.getElementById('sync-btn');
 const syncBtnLabel = document.getElementById('sync-btn-label');
+const exportSheetsBtn = document.getElementById('export-sheets-btn');
+const exportSheetsLabel = document.getElementById('export-sheets-label');
 const statTotal = document.getElementById('stat-total');
 const statSyncedAt = document.getElementById('stat-synced-at');
 const statSource = document.getElementById('stat-source');
@@ -517,5 +519,43 @@ propertiesTbody.addEventListener('dragend', () => {
     el.classList.remove('is-dragging', 'is-drag-over');
   }
 });
+
+async function triggerExportSheets() {
+  if (!exportSheetsBtn) return;
+  exportSheetsBtn.disabled = true;
+  exportSheetsBtn.classList.add('is-loading');
+  exportSheetsLabel.textContent = 'A exportar...';
+
+  try {
+    const res = await fetch('/api/export-sheets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    const s = data.summary || {};
+    const totalFormatted = Number(s.totalValue || 0)
+      .toFixed(2)
+      .replace('.', ',');
+    const tabNote = data.createdTab ? ' (nova aba criada)' : '';
+    showFeedback(
+      `Exportado para "${data.sheetName}"${tabNote}: ${s.published || 0} publicados, ${s.maintained || 0} mantidos, ${s.retired || 0} retirados (Total: ${totalFormatted} €).`
+    );
+  } catch (err) {
+    showFeedback(`Erro ao exportar para Sheets: ${err.message}`, true);
+  } finally {
+    exportSheetsBtn.disabled = false;
+    exportSheetsBtn.classList.remove('is-loading');
+    exportSheetsLabel.textContent = 'Exportar para Sheets';
+  }
+}
+
+if (exportSheetsBtn) {
+  exportSheetsBtn.addEventListener('click', triggerExportSheets);
+}
 
 loadDashboardData();

@@ -74,4 +74,8 @@ export const config = {
     limit: parsePositiveInt(process.env.SYNC_LIMIT, 0),
     autoSyncMinutes: parsePositiveInt(process.env.AUTO_SYNC_MINUTES, 0),
   },
+  sheets: {
+    webhookUrl: String(process.env.SHEETS_WEBHOOK_URL || '').trim(),
+    webhookSecret: String(process.env.SHEETS_WEBHOOK_SECRET || '').trim(),
+  },
 };

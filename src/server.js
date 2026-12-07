@@ -78,11 +78,45 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
+const MONTHS_PT = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+];
+
+function getLisbonDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Lisbon',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const map = {};
+  for (const part of parts) {
+    map[part.type] = part.value;
+  }
+  const monthIdx = Math.max(0, Math.min(11, Number.parseInt(map.month, 10) - 1));
+  return {
+    dateStr: `${map.year}/${map.month}/${map.day}`,
+    monthLabel: `${MONTHS_PT[monthIdx]} ${map.year}`,
+  };
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     storage: isDatabaseEnabled() ? 'postgres' : 'json',
     authEnabled: Boolean(config.auth.password),
+    sheetsConfigured: Boolean(config.sheets.webhookUrl),
     cached: getCacheStats(),
     timestamp: new Date().toISOString(),
   });
@@ -227,6 +261,83 @@ app.post('/api/sync', requireAdminAuth, async (req, res) => {
       totalFetched: result.totalFetched,
       diff: result.diff,
     });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/export-sheets', requireAdminAuth, async (req, res) => {
+  try {
+    if (!config.sheets.webhookUrl) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Google Sheets não configurado. Adicione a variável SHEETS_WEBHOOK_URL no Render (ou .env.local).',
+      });
+      return;
+    }
+
+    const data = await readPropertiesData();
+    if (!data || !Array.isArray(data.properties)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Sem imóveis carregados para exportar. Execute uma sincronização primeiro.',
+      });
+      return;
+    }
+
+    const settings = await readDisplaySettings();
+    const orderedAll = applyDisplaySettings(data.properties, settings);
+    const activeProperties = orderedAll
+      .filter((p) => p.isActive)
+      .map((p) => ({
+        url: p.url || '',
+        reference: p.reference || '',
+        title: p.title || '',
+      }));
+
+    const { dateStr, monthLabel } = getLisbonDateParts();
+    const requestedMonth =
+      typeof req.body?.monthLabel === 'string' && req.body.monthLabel.trim()
+        ? req.body.monthLabel.trim()
+        : monthLabel;
+
+    const payload = {
+      secret: config.sheets.webhookSecret || '',
+      monthLabel: requestedMonth,
+      dateStr,
+      properties: activeProperties,
+    };
+
+    const response = await fetch(config.sheets.webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+    });
+
+    const rawText = await response.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        error:
+          'Resposta inválida do Google Apps Script. Verifique se a Aplicação Web está publicada com acesso "Qualquer pessoa".',
+      });
+      return;
+    }
+
+    if (!response.ok || !parsed.ok) {
+      res.status(502).json({
+        ok: false,
+        error: parsed.error || `Erro ao escrever no Google Sheets (HTTP ${response.status}).`,
+      });
+      return;
+    }
+
+    res.json(parsed);
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }

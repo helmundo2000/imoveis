@@ -114,6 +114,27 @@ body {
   border-color: rgba(255, 255, 255, 0.24);
 }
 
+.btn-sheets {
+  background: rgba(52, 168, 83, 0.16);
+  color: #7ee29a;
+  border-color: rgba(52, 168, 83, 0.45);
+}
+
+.btn-sheets:hover:not(:disabled) {
+  background: rgba(52, 168, 83, 0.26);
+  border-color: rgba(126, 226, 154, 0.65);
+}
+
+.btn-sheets:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.btn-sheets .btn-spinner {
+  border-color: rgba(126, 226, 154, 0.28);
+  border-top-color: #7ee29a;
+}
+
 .btn-spinner {
   width: 14px;
   height: 14px;

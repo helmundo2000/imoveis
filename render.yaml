@@ -21,3 +21,7 @@ services:
         value: "25000"
       - key: PHOTO_DURATION_MS
         value: "5000"
+      - key: SHEETS_WEBHOOK_URL
+        sync: false
+      - key: SHEETS_WEBHOOK_SECRET
+        sync: false
