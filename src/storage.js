@@ -10,6 +10,7 @@ let pgInitPromise = null;
 
 const memoryCache = new Map();
 const inFlightReads = new Map();
+const inFlightMediaReads = new Map();
 
 function shouldUseSsl(connectionString) {
   if (/sslmode=disable/i.test(connectionString)) return false;
@@ -29,18 +30,27 @@ async function getPgPool() {
   }
 
   if (!pgInitPromise) {
-    pgInitPromise = pgPool
-      .query(
+    pgInitPromise = (async () => {
+      await pgPool.query(
         `CREATE TABLE IF NOT EXISTS signage_store (
           key TEXT PRIMARY KEY,
           value JSONB NOT NULL,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )`
-      )
-      .catch((err) => {
-        pgInitPromise = null;
-        throw err;
-      });
+      );
+      await pgPool.query(
+        `CREATE TABLE IF NOT EXISTS signage_media (
+          id TEXT PRIMARY KEY,
+          mime_type TEXT NOT NULL,
+          data BYTEA NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`
+      );
+    })().catch((err) => {
+      pgInitPromise = null;
+      throw err;
+    });
   }
 
   await pgInitPromise;
@@ -115,6 +125,7 @@ export function getCacheStats() {
     properties: memoryCache.has('properties'),
     displaySettings: memoryCache.has('display_settings'),
     syncHistory: memoryCache.has('sync_history'),
+    videos: memoryCache.has('videos'),
   };
 }
 
@@ -160,6 +171,108 @@ export async function writeDisplaySettings(settings) {
   };
   await writeStoreItem('display_settings', config.settingsFile, normalized);
   return normalized;
+}
+
+export async function readVideosConfig() {
+  const saved = await readStoreItem('videos', config.videosFile);
+  return {
+    items: Array.isArray(saved?.items) ? saved.items : [],
+    updatedAt: saved?.updatedAt || null,
+  };
+}
+
+export async function writeVideosConfig(items) {
+  const normalized = {
+    items: Array.isArray(items) ? items : [],
+    updatedAt: new Date().toISOString(),
+  };
+  await writeStoreItem('videos', config.videosFile, normalized);
+  return normalized;
+}
+
+function getLocalMediaPath(id) {
+  const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  return path.join(config.mediaDir, `${safeId}.mp4`);
+}
+
+export async function saveMediaFile(id, buffer, mimeType = 'video/mp4') {
+  const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) throw new Error('ID de média inválido.');
+
+  const pool = await getPgPool();
+  if (pool) {
+    await pool.query(
+      `INSERT INTO signage_media (id, mime_type, data, size_bytes, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (id)
+       DO UPDATE SET mime_type = EXCLUDED.mime_type, data = EXCLUDED.data, size_bytes = EXCLUDED.size_bytes, updated_at = NOW()`,
+      [safeId, mimeType, buffer, buffer.length]
+    );
+  }
+
+  await fs.mkdir(config.mediaDir, { recursive: true });
+  const targetPath = getLocalMediaPath(safeId);
+  const tempPath = `${targetPath}.${process.pid}.tmp`;
+  await fs.writeFile(tempPath, buffer);
+  await fs.rename(tempPath, targetPath);
+  return targetPath;
+}
+
+export async function getMediaFilePath(id) {
+  const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+
+  const targetPath = getLocalMediaPath(safeId);
+  try {
+    await fs.access(targetPath);
+    return targetPath;
+  } catch {
+    // Not on local disk yet; rehydrate from Postgres if enabled
+  }
+
+  if (!config.databaseUrl) {
+    return null;
+  }
+
+  if (inFlightMediaReads.has(safeId)) {
+    return inFlightMediaReads.get(safeId);
+  }
+
+  const promise = (async () => {
+    const pool = await getPgPool();
+    if (!pool) return null;
+    const res = await pool.query('SELECT data FROM signage_media WHERE id = $1', [safeId]);
+    const buf = res.rows[0]?.data;
+    if (!buf) return null;
+
+    await fs.mkdir(config.mediaDir, { recursive: true });
+    const tempPath = `${targetPath}.${process.pid}.tmp`;
+    await fs.writeFile(tempPath, buf);
+    await fs.rename(tempPath, targetPath);
+    return targetPath;
+  })().finally(() => {
+    inFlightMediaReads.delete(safeId);
+  });
+
+  inFlightMediaReads.set(safeId, promise);
+  return promise;
+}
+
+export async function deleteMediaFile(id) {
+  const safeId = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return;
+
+  const pool = await getPgPool();
+  if (pool) {
+    await pool.query('DELETE FROM signage_media WHERE id = $1', [safeId]);
+  }
+
+  const targetPath = getLocalMediaPath(safeId);
+  try {
+    await fs.unlink(targetPath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
 }
 
 export async function closeStorage() {

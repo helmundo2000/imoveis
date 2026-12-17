@@ -15,7 +15,7 @@
     href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700;800&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
   <link rel="stylesheet" href="/fullscreen.css?v=1" />
 </head>
 <body class="layout-fullscreen" data-layout="fullscreen">
@@ -75,6 +75,18 @@
 
       <div class="bottom-gold-bar fs-gold-bar"></div>
 
+      <!-- Custom Interleaved Video Overlay -->
+      <div id="custom-video-overlay" class="custom-video-overlay" aria-hidden="true">
+        <video
+          id="custom-video"
+          class="custom-video"
+          muted
+          playsinline
+          webkit-playsinline
+          preload="auto"
+        ></video>
+      </div>
+
       <!-- Color-block wipe + Transition Video Overlay between properties -->
       <div id="transition-overlay" class="transition-overlay" aria-hidden="true">
         <video
@@ -107,6 +119,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=4" defer></script>
+  <script src="/app.js?v=5" defer></script>
 </body>
 </html>

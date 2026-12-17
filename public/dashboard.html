@@ -104,6 +104,61 @@
       </div>
     </section>
 
+    <!-- Custom Interleaved Videos Section -->
+    <section class="card videos-section">
+      <div class="section-head">
+        <div>
+          <h2>Conteúdos Próprios (Vídeos Intercalados)</h2>
+          <p id="videos-sub" class="section-sub">
+            Carregue vídeos MP4 para passar intercalados entre os imóveis nos dois layouts.
+          </p>
+        </div>
+      </div>
+
+      <form id="video-upload-form" class="video-upload-form">
+        <div class="upload-field upload-field-file">
+          <label for="video-file-input">Ficheiro MP4 (máx. 40 MB)</label>
+          <input
+            id="video-file-input"
+            type="file"
+            accept="video/mp4,.mp4"
+            required
+          />
+        </div>
+
+        <div class="upload-field upload-field-title">
+          <label for="video-title-input">Nome do vídeo</label>
+          <input
+            id="video-title-input"
+            type="text"
+            maxlength="100"
+            placeholder="Ex.: Campanha Institucional"
+          />
+        </div>
+
+        <div class="upload-field upload-field-times">
+          <label for="video-times-input">Vezes por ciclo</label>
+          <input
+            id="video-times-input"
+            type="number"
+            min="1"
+            max="50"
+            value="2"
+            required
+          />
+        </div>
+
+        <div class="upload-field upload-field-submit">
+          <button id="video-upload-btn" type="submit" class="btn btn-primary">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span id="video-upload-label">Adicionar Vídeo</span>
+          </button>
+        </div>
+      </form>
+
+      <div id="videos-list" class="videos-list"></div>
+    </section>
+
     <!-- Properties Table Section -->
     <section class="card properties-section">
       <div class="section-head">

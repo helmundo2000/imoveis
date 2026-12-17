@@ -53,6 +53,8 @@ export const config = {
   dataFile: path.join(ROOT_DIR, 'data', 'properties.json'),
   historyFile: path.join(ROOT_DIR, 'data', 'sync-history.json'),
   settingsFile: path.join(ROOT_DIR, 'data', 'display-settings.json'),
+  videosFile: path.join(ROOT_DIR, 'data', 'videos.json'),
+  mediaDir: path.join(ROOT_DIR, 'data', 'media'),
   publicDir: path.join(ROOT_DIR, 'public'),
   port: parsePositiveInt(process.env.PORT, 3000),
   siteUrl: process.env.SITE_URL || 'https://www.habiestilo.com',

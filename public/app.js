@@ -14,6 +14,8 @@
   var emptyEl = document.getElementById('empty-state');
   var transitionOverlayEl = document.getElementById('transition-overlay');
   var transitionVideoEl = document.getElementById('transition-video');
+  var customVideoOverlayEl = document.getElementById('custom-video-overlay');
+  var customVideoEl = document.getElementById('custom-video');
   var wipeOverlayEl = document.getElementById('wipe-overlay');
   var layerA = document.getElementById('photo-layer-a');
   var layerB = document.getElementById('photo-layer-b');
@@ -98,15 +100,19 @@
       pollIntervalMs: 30000,
     },
     properties: [],
-    pendingProperties: null,
+    videos: [],
+    playlist: [],
+    pendingPayload: null,
     version: null,
-    propertyIndex: 0,
+    slotIndex: 0,
     photoIndex: 0,
     activeLayer: 'a',
     paused: false,
     propertyTimer: null,
     photoTimer: null,
     isTransitioning: false,
+    isShowingCustomVideo: false,
+    cancelCustomVideo: null,
   };
 
   /* Scales the 1080x1920 virtual stage cleanly on Tizen 4.0 / Chrome 56 / Xopvision zones */
@@ -274,12 +280,18 @@
     state.activeLayer = state.activeLayer === 'a' ? 'b' : 'a';
   }
 
+  function getCurrentProperty() {
+    var slot = state.playlist[state.slotIndex];
+    return slot && slot.type === 'property' ? slot.property : null;
+  }
+
   function scheduleNextPhoto() {
     clearTimeout(state.photoTimer);
-    if (state.paused || state.properties.length === 0) return;
+    if (state.paused || state.playlist.length === 0) return;
 
-    var prop = state.properties[state.propertyIndex];
-    var images = prop && prop.images ? prop.images : [];
+    var prop = getCurrentProperty();
+    if (!prop) return;
+    var images = prop.images || [];
     if (images.length <= 1) return;
 
     var nextIdx = (state.photoIndex + 1) % images.length;
@@ -295,18 +307,18 @@
     }, state.config.photoDurationMs);
   }
 
-  function scheduleNextProperty() {
+  function scheduleNextSlot() {
     clearTimeout(state.propertyTimer);
-    if (state.paused || state.properties.length <= 1) return;
+    if (state.paused || state.playlist.length <= 1) return;
 
-    var nextIdx = (state.propertyIndex + 1) % state.properties.length;
-    var nextProp = state.properties[nextIdx];
-    if (nextProp && nextProp.images && nextProp.images[0]) {
-      preloadImage(nextProp.images[0]);
+    var nextIdx = (state.slotIndex + 1) % state.playlist.length;
+    var nextSlot = state.playlist[nextIdx];
+    if (nextSlot && nextSlot.type === 'property' && nextSlot.property.images && nextSlot.property.images[0]) {
+      preloadImage(nextSlot.property.images[0]);
     }
 
     state.propertyTimer = setTimeout(function () {
-      transitionToProperty(nextIdx, false);
+      transitionToSlot(nextIdx, false);
     }, state.config.propertyDurationMs);
   }
 
@@ -470,25 +482,236 @@
     });
   }
 
-  function transitionToProperty(targetIndex, immediate) {
-    if (state.isTransitioning || state.properties.length === 0) return Promise.resolve();
+  function buildPlaylist(properties, videos) {
+    var props = properties || [];
+    var vids = videos || [];
+    var list = [];
+    var i;
+
+    if (props.length === 0) {
+      for (i = 0; i < vids.length; i += 1) {
+        list.push({ type: 'video', video: vids[i] });
+      }
+      return list;
+    }
+
+    var occurrences = [];
+    for (i = 0; i < vids.length; i += 1) {
+      var v = vids[i];
+      var count = parseInt(v.timesPerCycle, 10) || 1;
+      if (count < 1) count = 1;
+      for (var j = 0; j < count; j += 1) {
+        occurrences.push({
+          video: v,
+          pos: (j + 0.5) / count + i * 0.0001,
+        });
+      }
+    }
+
+    if (occurrences.length === 0) {
+      for (i = 0; i < props.length; i += 1) {
+        list.push({ type: 'property', property: props[i] });
+      }
+      return list;
+    }
+
+    occurrences.sort(function (a, b) {
+      return a.pos - b.pos;
+    });
+
+    var buckets = {};
+    var totalVids = occurrences.length;
+    var totalProps = props.length;
+    for (var m = 0; m < totalVids; m += 1) {
+      var afterProp = Math.round(((m + 1) * totalProps) / totalVids);
+      if (afterProp < 1) afterProp = 1;
+      if (afterProp > totalProps) afterProp = totalProps;
+      if (!buckets[afterProp]) buckets[afterProp] = [];
+      buckets[afterProp].push(occurrences[m].video);
+    }
+
+    for (var pIdx = 0; pIdx < totalProps; pIdx += 1) {
+      list.push({ type: 'property', property: props[pIdx] });
+      var slotVideos = buckets[pIdx + 1];
+      if (slotVideos) {
+        for (var k = 0; k < slotVideos.length; k += 1) {
+          list.push({ type: 'video', video: slotVideos[k] });
+        }
+      }
+    }
+
+    return list;
+  }
+
+  function stopCustomVideoElement() {
+    if (state.cancelCustomVideo) {
+      var cancelFn = state.cancelCustomVideo;
+      state.cancelCustomVideo = null;
+      cancelFn();
+    }
+    if (customVideoEl) {
+      try {
+        customVideoEl.pause();
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    if (customVideoOverlayEl) {
+      customVideoOverlayEl.classList.remove('is-active');
+    }
+    state.isShowingCustomVideo = false;
+  }
+
+  function playCustomVideoUntilEnd(videoItem) {
+    return new Promise(function (resolve) {
+      if (!customVideoOverlayEl || !customVideoEl || !videoItem || !videoItem.url) {
+        resolve('error');
+        return;
+      }
+
+      var settled = false;
+      var safetyTimer = null;
+
+      function cleanup() {
+        clearTimeout(safetyTimer);
+        customVideoEl.removeEventListener('ended', onEnded);
+        customVideoEl.removeEventListener('error', onError);
+        customVideoEl.removeEventListener('loadedmetadata', onMetadata);
+        if (state.cancelCustomVideo === onCancel) {
+          state.cancelCustomVideo = null;
+        }
+      }
+
+      function finish(outcome) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          customVideoEl.pause();
+        } catch (e) {
+          /* ignore */
+        }
+        resolve(outcome);
+      }
+
+      function onEnded() {
+        finish('ended');
+      }
+
+      function onError() {
+        finish('error');
+      }
+
+      function onCancel() {
+        finish('cancelled');
+      }
+
+      function onMetadata() {
+        if (customVideoEl.duration && isFinite(customVideoEl.duration)) {
+          clearTimeout(safetyTimer);
+          var ms = Math.round(customVideoEl.duration * 1000) + 3000;
+          safetyTimer = setTimeout(function () {
+            finish('ended');
+          }, Math.max(4000, ms));
+        }
+      }
+
+      state.cancelCustomVideo = onCancel;
+      customVideoEl.addEventListener('ended', onEnded);
+      customVideoEl.addEventListener('error', onError);
+      customVideoEl.addEventListener('loadedmetadata', onMetadata);
+
+      try {
+        customVideoEl.muted = true;
+        customVideoEl.src = videoItem.url;
+        customVideoEl.currentTime = 0;
+      } catch (e) {
+        /* ignore */
+      }
+
+      customVideoOverlayEl.classList.add('is-active');
+      state.isShowingCustomVideo = true;
+
+      var playResult;
+      try {
+        playResult = customVideoEl.play();
+      } catch (e) {
+        playResult = null;
+      }
+
+      if (playResult && typeof playResult.catch === 'function') {
+        playResult.catch(function () {
+          finish('error');
+        });
+      }
+
+      safetyTimer = setTimeout(function () {
+        finish('ended');
+      }, 180000);
+    });
+  }
+
+  function transitionToSlot(targetIndex, immediate) {
+    if (state.isTransitioning || state.playlist.length === 0) return Promise.resolve();
     state.isTransitioning = true;
     clearTimeout(state.photoTimer);
     clearTimeout(state.propertyTimer);
 
-    if (state.pendingProperties) {
-      state.properties = state.pendingProperties;
-      state.pendingProperties = null;
-      targetIndex = targetIndex % state.properties.length;
+    var wasCustomVideo = state.isShowingCustomVideo;
+    if (state.cancelCustomVideo) {
+      var cancelPrev = state.cancelCustomVideo;
+      state.cancelCustomVideo = null;
+      cancelPrev();
     }
 
-    state.propertyIndex = (targetIndex + state.properties.length) % state.properties.length;
-    state.photoIndex = 0;
+    if (state.pendingPayload) {
+      state.properties = state.pendingPayload.properties;
+      state.videos = state.pendingPayload.videos;
+      state.playlist = buildPlaylist(state.properties, state.videos);
+      state.pendingPayload = null;
+      if (state.playlist.length === 0) {
+        state.isTransitioning = false;
+        return Promise.resolve();
+      }
+      targetIndex = targetIndex % state.playlist.length;
+    }
 
-    var prop = state.properties[state.propertyIndex];
+    state.slotIndex = (targetIndex + state.playlist.length) % state.playlist.length;
+    var slot = state.playlist[state.slotIndex];
+
+    if (slot.type === 'video') {
+      var startCustomVideo = function () {
+        var videoPromise = playCustomVideoUntilEnd(slot.video);
+        return Promise.resolve(videoPromise);
+      };
+
+      var videoEnterPromise = immediate
+        ? Promise.resolve()
+        : coverWithWipe();
+
+      return videoEnterPromise.then(function () {
+        var playbackPromise = startCustomVideo();
+        var revealPromise = immediate ? Promise.resolve() : revealWithWipe();
+        return revealPromise.then(function () {
+          state.isTransitioning = false;
+          return playbackPromise.then(function (outcome) {
+            if (outcome === 'cancelled' || state.paused || state.isTransitioning) return;
+            if (state.playlist.length === 1) {
+              if (outcome === 'ended') transitionToSlot(0, false);
+            } else {
+              transitionToSlot(state.slotIndex + 1, false);
+            }
+          });
+        });
+      });
+    }
+
+    state.photoIndex = 0;
+    var prop = slot.property;
     var firstImg = prop.images && prop.images[0] ? prop.images[0] : '';
 
     var prepareNextProperty = function () {
+      stopCustomVideoElement();
       return preloadImage(firstImg).then(function () {
         stageEl.classList.remove('is-visible');
         stageEl.classList.remove('is-leaving');
@@ -497,9 +720,19 @@
       });
     };
 
-    var transitionPromise = immediate
-      ? prepareNextProperty()
-      : playTransitionVideo(prepareNextProperty);
+    var transitionPromise;
+    if (immediate) {
+      transitionPromise = prepareNextProperty();
+    } else if (wasCustomVideo) {
+      // Coming straight from a custom video: smooth 4-color wipe into property (skip redundant bumper video)
+      transitionPromise = coverWithWipe().then(function () {
+        return prepareNextProperty().then(function () {
+          return revealWithWipe();
+        });
+      });
+    } else {
+      transitionPromise = playTransitionVideo(prepareNextProperty);
+    }
 
     return transitionPromise.then(function () {
       stageEl.classList.remove('is-leaving');
@@ -508,7 +741,7 @@
 
       state.isTransitioning = false;
       scheduleNextPhoto();
-      scheduleNextProperty();
+      scheduleNextSlot();
     });
   }
 
@@ -531,10 +764,15 @@
     return requestJson('/api/properties' + cacheBust)
       .then(function (data) {
         var list = filterProperties(data.properties || []);
+        var videos = Array.isArray(data.videos) ? data.videos : [];
+        var nextPlaylist = buildPlaylist(list, videos);
 
-        if (list.length === 0) {
+        if (nextPlaylist.length === 0) {
+          stopCustomVideoElement();
           state.properties = [];
-          state.pendingProperties = null;
+          state.videos = [];
+          state.playlist = [];
+          state.pendingPayload = null;
           state.version = data.version || data.syncedAt || null;
           clearTimeout(state.photoTimer);
           clearTimeout(state.propertyTimer);
@@ -545,16 +783,21 @@
         emptyEl.classList.add('hidden');
         var nextVersion = data.version || data.syncedAt || null;
 
-        if (state.properties.length === 0) {
+        if (state.playlist.length === 0) {
           state.version = nextVersion;
           state.properties = list;
-          var initialIdx = overrides.offset % list.length;
-          return transitionToProperty(initialIdx, true);
+          state.videos = videos;
+          state.playlist = nextPlaylist;
+          var initialIdx = overrides.offset % state.playlist.length;
+          return transitionToSlot(initialIdx, true);
         }
 
         if (nextVersion && nextVersion !== state.version) {
           state.version = nextVersion;
-          state.pendingProperties = list;
+          state.pendingPayload = {
+            properties: list,
+            videos: videos,
+          };
         }
       })
       .catch(function (err) {
@@ -578,15 +821,24 @@
 
     window.addEventListener('keydown', function (e) {
       if (e.key === 'ArrowRight' || e.keyCode === 39) {
-        transitionToProperty(state.propertyIndex + 1, false);
+        transitionToSlot(state.slotIndex + 1, false);
       } else if (e.key === 'ArrowLeft' || e.keyCode === 37) {
-        transitionToProperty(state.propertyIndex - 1, false);
+        transitionToSlot(state.slotIndex - 1, false);
       } else if (e.key === ' ' || e.keyCode === 32) {
         e.preventDefault();
         state.paused = !state.paused;
+        if (state.isShowingCustomVideo && customVideoEl) {
+          try {
+            if (state.paused) customVideoEl.pause();
+            else customVideoEl.play();
+          } catch (err) {
+            /* ignore */
+          }
+          return;
+        }
         if (!state.paused) {
           scheduleNextPhoto();
-          scheduleNextProperty();
+          scheduleNextSlot();
         } else {
           clearTimeout(state.photoTimer);
           clearTimeout(state.propertyTimer);

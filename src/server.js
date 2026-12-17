@@ -6,12 +6,17 @@ import { runSync } from './sync.js';
 import {
   applyDisplaySettings,
   closeStorage,
+  deleteMediaFile,
   getCacheStats,
+  getMediaFilePath,
   isDatabaseEnabled,
   readDisplaySettings,
   readPropertiesData,
   readSyncHistory,
+  readVideosConfig,
+  saveMediaFile,
   writeDisplaySettings,
+  writeVideosConfig,
 } from './storage.js';
 
 const app = express();
@@ -73,8 +78,10 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/api', (_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store');
+app.use('/api', (req, res, next) => {
+  if (!req.path.startsWith('/media/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   next();
 });
 
@@ -150,19 +157,31 @@ app.get('/api/properties', async (req, res) => {
       return;
     }
 
-    const settings = await readDisplaySettings();
+    const [settings, videosConfig] = await Promise.all([
+      readDisplaySettings(),
+      readVideosConfig(),
+    ]);
     const orderedAll = applyDisplaySettings(data.properties || [], settings);
     const visible = includeInactive ? orderedAll : orderedAll.filter((p) => p.isActive);
     const activeCount = orderedAll.filter((p) => p.isActive).length;
+    const activeVideos = (videosConfig.items || [])
+      .filter((v) => v.active !== false && Number(v.timesPerCycle) > 0)
+      .map((v) => ({
+        id: v.id,
+        title: v.title,
+        url: `/api/media/${encodeURIComponent(v.id)}`,
+        timesPerCycle: Math.max(1, Number(v.timesPerCycle) || 1),
+      }));
 
     res.json({
       ...data,
-      version: `${data.syncedAt || ''}|${settings.updatedAt || ''}`,
+      version: `${data.syncedAt || ''}|${settings.updatedAt || ''}|${videosConfig.updatedAt || ''}`,
       settingsUpdatedAt: settings.updatedAt,
       count: visible.length,
       activeCount,
       totalCount: orderedAll.length,
       properties: visible,
+      videos: activeVideos,
     });
   } catch {
     res.status(500).json({ error: 'Erro ao ler dados dos imóveis.' });
@@ -343,6 +362,175 @@ app.post('/api/export-sheets', requireAdminAuth, async (req, res) => {
   }
 });
 
+const MAX_VIDEO_BYTES = 40 * 1024 * 1024; // 40 MB
+const videoUploadParser = express.raw({
+  type: ['video/mp4', 'application/octet-stream'],
+  limit: '42mb',
+});
+
+app.get('/api/media/:id', async (req, res) => {
+  try {
+    const filePath = await getMediaFilePath(req.params.id);
+    if (!filePath) {
+      res.status(404).json({ error: 'Vídeo não encontrado.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/videos', requireAdminAuth, async (_req, res) => {
+  try {
+    const videosConfig = await readVideosConfig();
+    const items = (videosConfig.items || []).map((v) => ({
+      ...v,
+      url: `/api/media/${encodeURIComponent(v.id)}`,
+    }));
+    res.json({
+      ok: true,
+      items,
+      updatedAt: videosConfig.updatedAt,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/videos', requireAdminAuth, videoUploadParser, async (req, res) => {
+  try {
+    const buffer = req.body;
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      res.status(400).json({ ok: false, error: 'Ficheiro de vídeo vazio ou inválido.' });
+      return;
+    }
+    if (buffer.length > MAX_VIDEO_BYTES) {
+      res.status(413).json({
+        ok: false,
+        error: 'O vídeo excede o limite de 40 MB. Comprima o MP4 antes de carregar.',
+      });
+      return;
+    }
+
+    const rawFilename = String(req.query.filename || 'video.mp4').trim();
+    const cleanFilename = rawFilename.replace(/[^\w.\-\s()]/g, '').slice(0, 120) || 'video.mp4';
+    const rawTitle = String(req.query.title || '').trim();
+    const title = (rawTitle || cleanFilename.replace(/\.mp4$/i, '')).slice(0, 100) || 'Vídeo';
+    const parsedTimes = Number.parseInt(String(req.query.timesPerCycle || '1'), 10);
+    const timesPerCycle = Number.isFinite(parsedTimes)
+      ? Math.max(1, Math.min(50, parsedTimes))
+      : 1;
+
+    const id = `vid_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    await saveMediaFile(id, buffer, 'video/mp4');
+
+    const current = await readVideosConfig();
+    const newItem = {
+      id,
+      title,
+      filename: cleanFilename,
+      mimeType: 'video/mp4',
+      sizeBytes: buffer.length,
+      timesPerCycle,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    const saved = await writeVideosConfig([...(current.items || []), newItem]);
+
+    res.status(201).json({
+      ok: true,
+      video: {
+        ...newItem,
+        url: `/api/media/${encodeURIComponent(id)}`,
+      },
+      updatedAt: saved.updatedAt,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.patch('/api/videos/:id', requireAdminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const current = await readVideosConfig();
+    const items = [...(current.items || [])];
+    const idx = items.findIndex((v) => v.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'Vídeo não encontrado.' });
+      return;
+    }
+
+    const updated = { ...items[idx] };
+    if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+      updated.title = req.body.title.trim().slice(0, 100);
+    }
+    if (req.body?.timesPerCycle !== undefined) {
+      const parsed = Number.parseInt(String(req.body.timesPerCycle), 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50) {
+        res.status(400).json({
+          ok: false,
+          error: 'O número de vezes por ciclo deve estar entre 1 e 50.',
+        });
+        return;
+      }
+      updated.timesPerCycle = parsed;
+    }
+    if (typeof req.body?.active === 'boolean') {
+      updated.active = req.body.active;
+    }
+
+    items[idx] = updated;
+    const saved = await writeVideosConfig(items);
+
+    res.json({
+      ok: true,
+      video: {
+        ...updated,
+        url: `/api/media/${encodeURIComponent(updated.id)}`,
+      },
+      updatedAt: saved.updatedAt,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete('/api/videos/:id', requireAdminAuth, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const current = await readVideosConfig();
+    const items = current.items || [];
+    const exists = items.some((v) => v.id === id);
+    if (!exists) {
+      res.status(404).json({ ok: false, error: 'Vídeo não encontrado.' });
+      return;
+    }
+
+    const remaining = items.filter((v) => v.id !== id);
+    const saved = await writeVideosConfig(remaining);
+    await deleteMediaFile(id);
+
+    res.json({ ok: true, id, updatedAt: saved.updatedAt });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.use((err, _req, res, next) => {
+  if (err && err.type === 'entity.too.large') {
+    res.status(413).json({
+      ok: false,
+      error: 'O vídeo excede o limite de 40 MB. Comprima o MP4 antes de carregar.',
+    });
+    return;
+  }
+  next(err);
+});
+
 // Protect dashboard assets when ADMIN_PASSWORD is configured
 app.use(['/dashboard', '/dashboard.html', '/dashboard.css', '/dashboard.js'], requireAdminAuth);
 
@@ -371,6 +559,7 @@ async function ensureInitialData() {
       readPropertiesData(),
       readDisplaySettings(),
       readSyncHistory(),
+      readVideosConfig(),
     ]);
     if (!existing || !Array.isArray(existing.properties) || existing.properties.length === 0) {
       console.log('[server] Sem dados iniciais. A executar primeira sincronização...');

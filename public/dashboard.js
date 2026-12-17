@@ -22,8 +22,18 @@ const reorderHint = document.getElementById('reorder-hint');
 const propCountSub = document.getElementById('prop-count-sub');
 const propertiesTbody = document.getElementById('properties-tbody');
 
+const videosSub = document.getElementById('videos-sub');
+const videoUploadForm = document.getElementById('video-upload-form');
+const videoFileInput = document.getElementById('video-file-input');
+const videoTitleInput = document.getElementById('video-title-input');
+const videoTimesInput = document.getElementById('video-times-input');
+const videoUploadBtn = document.getElementById('video-upload-btn');
+const videoUploadLabel = document.getElementById('video-upload-label');
+const videosList = document.getElementById('videos-list');
+
 const state = {
   properties: [],
+  videos: [],
   history: [],
   selectedHistoryIndex: 0,
   search: '',
@@ -380,15 +390,18 @@ async function togglePropertyStatus(id, buttonEl) {
 }
 
 async function loadDashboardData() {
-  const [propRes, histRes] = await Promise.all([
+  const [propRes, histRes, videosRes] = await Promise.all([
     fetch('/api/properties?includeInactive=1', { cache: 'no-store' }),
     fetch('/api/sync-history', { cache: 'no-store' }),
+    fetch('/api/videos', { cache: 'no-store' }),
   ]);
 
   const propData = await propRes.json();
   const histData = await histRes.json();
+  const videosData = videosRes.ok ? await videosRes.json() : { items: [] };
 
   state.properties = propData.properties || [];
+  state.videos = videosData.items || [];
   state.syncedAt = propData.syncedAt || null;
   state.history = histData.history || (propData.lastDiff ? [propData.lastDiff] : []);
   state.selectedHistoryIndex = 0;
@@ -402,6 +415,7 @@ async function loadDashboardData() {
 
   renderHistorySelector();
   renderDiff(state.history[state.selectedHistoryIndex] || null);
+  renderVideosList();
   renderPropertiesTable();
 }
 
@@ -552,6 +566,226 @@ async function triggerExportSheets() {
     exportSheetsBtn.classList.remove('is-loading');
     exportSheetsLabel.textContent = 'Exportar para Sheets';
   }
+}
+
+function formatBytes(bytes) {
+  const num = Number(bytes) || 0;
+  if (num < 1024 * 1024) {
+    return `${Math.max(1, Math.round(num / 1024))} KB`;
+  }
+  return `${(num / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}
+
+function renderVideosList() {
+  if (!videosList || !videosSub) return;
+
+  const activeVideos = state.videos.filter((v) => v.active !== false);
+  const totalPlays = activeVideos.reduce(
+    (sum, v) => sum + (Number(v.timesPerCycle) || 1),
+    0
+  );
+
+  if (state.videos.length === 0) {
+    videosSub.textContent =
+      'Nenhum vídeo próprio adicionado. Carregue um MP4 para passar intercalado entre os imóveis nos dois layouts.';
+    videosList.innerHTML =
+      '<div class="videos-empty">Ainda não há vídeos próprios. Use o formulário acima para carregar um ficheiro MP4.</div>';
+    return;
+  }
+
+  videosSub.textContent = `${activeVideos.length} ativo${activeVideos.length === 1 ? '' : 's'} de ${state.videos.length} vídeo${state.videos.length === 1 ? '' : 's'} (${totalPlays} exibiç${totalPlays === 1 ? 'ão' : 'ões'} distribuídas por ciclo nos dois layouts)`;
+
+  videosList.innerHTML = state.videos
+    .map((v) => {
+      const isActive = v.active !== false;
+      const statusBtnClass = isActive ? 'status-toggle is-active' : 'status-toggle is-inactive';
+      const statusLabel = isActive ? 'Ativo' : 'Inativo';
+      return `
+        <div class="video-row${isActive ? '' : ' is-inactive'}" data-video-id="${escapeHtml(v.id)}">
+          <div class="video-main">
+            <video class="video-thumb" src="${escapeHtml(v.url)}#t=0.5" muted playsinline preload="metadata"></video>
+            <div class="video-meta">
+              <div class="video-title">${escapeHtml(v.title)}</div>
+              <div class="video-details">${escapeHtml(v.filename || 'video.mp4')} · ${formatBytes(v.sizeBytes)}</div>
+            </div>
+          </div>
+          <div class="video-controls">
+            <label class="video-times-wrap">
+              <span>Vezes / ciclo:</span>
+              <input
+                type="number"
+                class="video-times-input"
+                min="1"
+                max="50"
+                value="${escapeHtml(v.timesPerCycle || 1)}"
+                data-video-action="times"
+                data-video-id="${escapeHtml(v.id)}"
+              />
+            </label>
+            <button
+              type="button"
+              class="${statusBtnClass}"
+              data-video-action="toggle"
+              data-video-id="${escapeHtml(v.id)}"
+            >${statusLabel}</button>
+            <a
+              href="${escapeHtml(v.url)}"
+              target="_blank"
+              rel="noopener"
+              class="btn btn-secondary"
+              style="padding: 7px 12px; font-size: 12px;"
+            >Ver</a>
+            <button
+              type="button"
+              class="btn-danger-ghost"
+              data-video-action="delete"
+              data-video-id="${escapeHtml(v.id)}"
+            >Remover</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function handleVideoUpload(e) {
+  e.preventDefault();
+  if (!videoFileInput || !videoFileInput.files || !videoFileInput.files[0]) return;
+
+  const file = videoFileInput.files[0];
+  if (file.size > 40 * 1024 * 1024) {
+    showFeedback('O vídeo excede 40 MB. Por favor comprima o ficheiro MP4 antes de enviar.', true);
+    return;
+  }
+
+  const title = (videoTitleInput.value || '').trim() || file.name.replace(/\.mp4$/i, '');
+  const timesPerCycle = Math.max(
+    1,
+    Math.min(50, Number.parseInt(videoTimesInput.value || '1', 10) || 1)
+  );
+
+  videoUploadBtn.disabled = true;
+  videoUploadBtn.classList.add('is-loading');
+  videoUploadLabel.textContent = 'A enviar...';
+
+  try {
+    const qs = new URLSearchParams({
+      title,
+      filename: file.name,
+      timesPerCycle: String(timesPerCycle),
+    });
+    const res = await fetch(`/api/videos?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'video/mp4' },
+      body: file,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    state.videos.push(data.video);
+    renderVideosList();
+    videoUploadForm.reset();
+    videoTimesInput.value = '2';
+    showFeedback(
+      `Vídeo "${data.video.title}" adicionado (${data.video.timesPerCycle}x por ciclo). Os ecrãs vão incluí-lo automaticamente.`
+    );
+  } catch (err) {
+    showFeedback(`Erro ao carregar vídeo: ${err.message}`, true);
+  } finally {
+    videoUploadBtn.disabled = false;
+    videoUploadBtn.classList.remove('is-loading');
+    videoUploadLabel.textContent = 'Adicionar Vídeo';
+  }
+}
+
+async function updateVideoField(id, patch, controlEl) {
+  const video = state.videos.find((v) => v.id === id);
+  if (!video) return;
+  if (controlEl) controlEl.disabled = true;
+
+  try {
+    const res = await fetch(`/api/videos/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    Object.assign(video, data.video);
+    renderVideosList();
+    showFeedback(`Vídeo "${video.title}" atualizado e aplicado ao signage.`);
+  } catch (err) {
+    showFeedback(`Erro ao atualizar vídeo: ${err.message}`, true);
+    renderVideosList();
+  } finally {
+    if (controlEl) controlEl.disabled = false;
+  }
+}
+
+async function deleteVideo(id, btnEl) {
+  const video = state.videos.find((v) => v.id === id);
+  if (!video) return;
+  if (!window.confirm(`Remover o vídeo "${video.title}" do signage?`)) return;
+
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await fetch(`/api/videos/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    state.videos = state.videos.filter((v) => v.id !== id);
+    renderVideosList();
+    showFeedback(`Vídeo "${video.title}" removido.`);
+  } catch (err) {
+    showFeedback(`Erro ao remover vídeo: ${err.message}`, true);
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+if (videoUploadForm) {
+  videoUploadForm.addEventListener('submit', handleVideoUpload);
+}
+
+if (videoFileInput && videoTitleInput) {
+  videoFileInput.addEventListener('change', () => {
+    const file = videoFileInput.files && videoFileInput.files[0];
+    if (file && !videoTitleInput.value.trim()) {
+      videoTitleInput.value = file.name.replace(/\.mp4$/i, '');
+    }
+  });
+}
+
+if (videosList) {
+  videosList.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-video-action]');
+    if (!btn) return;
+    const id = btn.dataset.videoId;
+    const action = btn.dataset.videoAction;
+    if (action === 'toggle') {
+      const video = state.videos.find((v) => v.id === id);
+      if (video) {
+        updateVideoField(id, { active: video.active === false }, btn);
+      }
+    } else if (action === 'delete') {
+      deleteVideo(id, btn);
+    }
+  });
+
+  videosList.addEventListener('change', (e) => {
+    const input = e.target.closest('input[data-video-action="times"]');
+    if (!input) return;
+    const id = input.dataset.videoId;
+    const val = Math.max(1, Math.min(50, Number.parseInt(input.value || '1', 10) || 1));
+    input.value = String(val);
+    updateVideoField(id, { timesPerCycle: val }, input);
+  });
 }
 
 if (exportSheetsBtn) {
