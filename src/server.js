@@ -133,6 +133,20 @@ app.get('/api/config', (_req, res) => {
   res.json(config.display);
 });
 
+app.get('/api/version', async (_req, res) => {
+  try {
+    const [data, settings, videosConfig] = await Promise.all([
+      readPropertiesData(),
+      readDisplaySettings(),
+      readVideosConfig(),
+    ]);
+    const version = `${data?.syncedAt || ''}|${settings.updatedAt || ''}|${videosConfig.updatedAt || ''}`;
+    res.json({ version });
+  } catch {
+    res.status(500).json({ error: 'Erro ao ler versão.' });
+  }
+});
+
 app.get('/api/properties', async (req, res) => {
   try {
     const includeInactive = req.query.includeInactive === '1';
@@ -550,6 +564,13 @@ app.get('/', (req, res, next) => {
   }
   next();
 });
+
+app.use(
+  '/assets',
+  express.static(path.join(config.publicDir, 'assets'), {
+    maxAge: '7d',
+  })
+);
 
 app.use(express.static(config.publicDir));
 

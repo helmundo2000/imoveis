@@ -68,7 +68,7 @@ export const config = {
     propertyDurationMs: parsePositiveInt(process.env.PROPERTY_DURATION_MS, 25000),
     photoDurationMs: parsePositiveInt(process.env.PHOTO_DURATION_MS, 5000),
     photoFadeMs: parsePositiveInt(process.env.PHOTO_FADE_MS, 1000),
-    pollIntervalMs: parsePositiveInt(process.env.POLL_INTERVAL_MS, 30000),
+    pollIntervalMs: parsePositiveInt(process.env.POLL_INTERVAL_MS, 60000),
   },
   sync: {
     maxPhotosPerProperty: parsePositiveInt(process.env.MAX_PHOTOS_PER_PROPERTY, 5),

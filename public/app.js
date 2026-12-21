@@ -97,7 +97,7 @@
       propertyDurationMs: 25000,
       photoDurationMs: 5000,
       photoFadeMs: 1000,
-      pollIntervalMs: 30000,
+      pollIntervalMs: 60000,
     },
     properties: [],
     videos: [],
@@ -152,6 +152,87 @@
       };
       xhr.send();
     });
+  }
+
+  var videoBlobCache = {};
+  var videoBlobInFlight = {};
+  var TRANSITION_VIDEO_URL = '/assets/transition.mp4';
+
+  function getCachedVideoUrl(url) {
+    if (!url) return Promise.resolve('');
+    if (videoBlobCache[url]) {
+      return Promise.resolve(videoBlobCache[url]);
+    }
+    if (!window.URL || typeof window.URL.createObjectURL !== 'function') {
+      return Promise.resolve(url);
+    }
+    if (videoBlobInFlight[url]) {
+      return videoBlobInFlight[url];
+    }
+
+    var promise = new Promise(function (resolve) {
+      try {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.responseType = 'blob';
+        xhr.onload = function () {
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+            try {
+              var blobUrl = window.URL.createObjectURL(xhr.response);
+              videoBlobCache[url] = blobUrl;
+              resolve(blobUrl);
+              return;
+            } catch (err) {
+              /* fallback to direct url */
+            }
+          }
+          resolve(url);
+        };
+        xhr.onerror = function () {
+          resolve(url);
+        };
+        xhr.send();
+      } catch (e) {
+        resolve(url);
+      }
+    }).then(function (resolvedUrl) {
+      delete videoBlobInFlight[url];
+      return resolvedUrl;
+    });
+
+    videoBlobInFlight[url] = promise;
+    return promise;
+  }
+
+  function pruneVideoBlobCache(activeVideos) {
+    if (!window.URL || typeof window.URL.revokeObjectURL !== 'function') return;
+    var keep = {};
+    keep[TRANSITION_VIDEO_URL] = true;
+    var list = activeVideos || [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].url) {
+        keep[list[i].url] = true;
+      }
+    }
+    for (var cachedUrl in videoBlobCache) {
+      if (Object.prototype.hasOwnProperty.call(videoBlobCache, cachedUrl) && !keep[cachedUrl]) {
+        try {
+          window.URL.revokeObjectURL(videoBlobCache[cachedUrl]);
+        } catch (e) {
+          /* ignore */
+        }
+        delete videoBlobCache[cachedUrl];
+      }
+    }
+  }
+
+  function precacheVideos(videos) {
+    var list = videos || [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i] && list[i].url) {
+        getCachedVideoUrl(list[i].url);
+      }
+    }
   }
 
   function preloadImage(url) {
@@ -621,29 +702,36 @@
       customVideoEl.addEventListener('error', onError);
       customVideoEl.addEventListener('loadedmetadata', onMetadata);
 
-      try {
-        customVideoEl.muted = true;
-        customVideoEl.src = videoItem.url;
-        customVideoEl.currentTime = 0;
-      } catch (e) {
-        /* ignore */
-      }
+      getCachedVideoUrl(videoItem.url).then(function (playableUrl) {
+        if (settled) return;
 
-      customVideoOverlayEl.classList.add('is-active');
-      state.isShowingCustomVideo = true;
+        try {
+          customVideoEl.muted = true;
+          if (customVideoEl.getAttribute('data-loaded-src') !== playableUrl) {
+            customVideoEl.src = playableUrl;
+            customVideoEl.setAttribute('data-loaded-src', playableUrl);
+          }
+          customVideoEl.currentTime = 0;
+        } catch (e) {
+          /* ignore */
+        }
 
-      var playResult;
-      try {
-        playResult = customVideoEl.play();
-      } catch (e) {
-        playResult = null;
-      }
+        customVideoOverlayEl.classList.add('is-active');
+        state.isShowingCustomVideo = true;
 
-      if (playResult && typeof playResult.catch === 'function') {
-        playResult.catch(function () {
-          finish('error');
-        });
-      }
+        var playResult;
+        try {
+          playResult = customVideoEl.play();
+        } catch (e) {
+          playResult = null;
+        }
+
+        if (playResult && typeof playResult.catch === 'function') {
+          playResult.catch(function () {
+            finish('error');
+          });
+        }
+      });
 
       safetyTimer = setTimeout(function () {
         finish('ended');
@@ -759,45 +847,66 @@
     return filtered.length > 0 ? filtered : list;
   }
 
-  function pollForUpdates() {
+  function fetchAndApplyProperties() {
     var cacheBust = '?_t=' + Date.now();
-    return requestJson('/api/properties' + cacheBust)
-      .then(function (data) {
-        var list = filterProperties(data.properties || []);
-        var videos = Array.isArray(data.videos) ? data.videos : [];
-        var nextPlaylist = buildPlaylist(list, videos);
+    return requestJson('/api/properties' + cacheBust).then(function (data) {
+      var list = filterProperties(data.properties || []);
+      var videos = Array.isArray(data.videos) ? data.videos : [];
+      var nextPlaylist = buildPlaylist(list, videos);
 
-        if (nextPlaylist.length === 0) {
-          stopCustomVideoElement();
-          state.properties = [];
-          state.videos = [];
-          state.playlist = [];
-          state.pendingPayload = null;
-          state.version = data.version || data.syncedAt || null;
-          clearTimeout(state.photoTimer);
-          clearTimeout(state.propertyTimer);
-          emptyEl.classList.remove('hidden');
-          return;
+      pruneVideoBlobCache(videos);
+      precacheVideos(videos);
+
+      if (nextPlaylist.length === 0) {
+        stopCustomVideoElement();
+        state.properties = [];
+        state.videos = [];
+        state.playlist = [];
+        state.pendingPayload = null;
+        state.version = data.version || data.syncedAt || null;
+        clearTimeout(state.photoTimer);
+        clearTimeout(state.propertyTimer);
+        emptyEl.classList.remove('hidden');
+        return;
+      }
+
+      emptyEl.classList.add('hidden');
+      var nextVersion = data.version || data.syncedAt || null;
+
+      if (state.playlist.length === 0) {
+        state.version = nextVersion;
+        state.properties = list;
+        state.videos = videos;
+        state.playlist = nextPlaylist;
+        var initialIdx = overrides.offset % state.playlist.length;
+        return transitionToSlot(initialIdx, true);
+      }
+
+      if (nextVersion && nextVersion !== state.version) {
+        state.version = nextVersion;
+        state.pendingPayload = {
+          properties: list,
+          videos: videos,
+        };
+      }
+    });
+  }
+
+  function pollForUpdates() {
+    if (state.playlist.length === 0 || !state.version) {
+      return fetchAndApplyProperties().catch(function (err) {
+        if (window.console && console.warn) {
+          console.warn('[signage] Falha ao carregar imóveis:', err.message);
         }
+      });
+    }
 
-        emptyEl.classList.add('hidden');
-        var nextVersion = data.version || data.syncedAt || null;
-
-        if (state.playlist.length === 0) {
-          state.version = nextVersion;
-          state.properties = list;
-          state.videos = videos;
-          state.playlist = nextPlaylist;
-          var initialIdx = overrides.offset % state.playlist.length;
-          return transitionToSlot(initialIdx, true);
-        }
-
+    // Lightweight ~70-byte version check so we don't re-download the full properties JSON unless changed
+    return requestJson('/api/version?_t=' + Date.now())
+      .then(function (vData) {
+        var nextVersion = vData && vData.version ? vData.version : null;
         if (nextVersion && nextVersion !== state.version) {
-          state.version = nextVersion;
-          state.pendingPayload = {
-            properties: list,
-            videos: videos,
-          };
+          return fetchAndApplyProperties();
         }
       })
       .catch(function (err) {
@@ -851,6 +960,15 @@
     updateStageScale();
     window.addEventListener('resize', updateStageScale);
     setupKioskInteractions();
+
+    // Cache transition video once in local Blob memory so Render never re-sends it
+    if (transitionVideoEl && query.transitionVideo !== '0') {
+      getCachedVideoUrl(TRANSITION_VIDEO_URL).then(function (blobUrl) {
+        if (blobUrl && blobUrl !== TRANSITION_VIDEO_URL) {
+          transitionVideoEl.src = blobUrl;
+        }
+      });
+    }
 
     requestJson('/api/config?_t=' + Date.now())
       .then(function (serverCfg) {
